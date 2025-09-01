@@ -47,6 +47,8 @@ export default function IssueReporter() {
     resolver: zodResolver(formSchema),
     defaultValues: {
       description: '',
+      latitude: 0,
+      longitude: 0,
     },
   });
 
@@ -71,31 +73,35 @@ export default function IssueReporter() {
     setPreviewUrl(URL.createObjectURL(file));
     form.setValue('image', file);
 
-    const locationPromise = new Promise<{ lat: number; lng: number }>((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject('Geolocation is not supported by your browser.');
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        (position) => resolve({ lat: position.coords.latitude, lng: position.coords.longitude }),
-        () => reject('Could not get location. Please enable location services.')
-      );
-    });
-
+    // Get location first, but don't block
+    if (!navigator.geolocation) {
+        const msg = 'Geolocation is not supported. Please enter location manually.';
+        setError(msg);
+        toast({ variant: 'destructive', title: 'Location Error', description: msg });
+    } else {
+        navigator.geolocation.getCurrentPosition(
+            (position) => {
+                const loc = { lat: position.coords.latitude, lng: position.coords.longitude };
+                setLocation(loc);
+                form.setValue('latitude', loc.lat);
+                form.setValue('longitude', loc.lng);
+            },
+            () => {
+                const msg = 'Could not get location. Please enable location services.';
+                setError(msg);
+                toast({ variant: 'destructive', title: 'Location Error', description: msg });
+            }
+        );
+    }
+    
+    // Then, run AI analysis.
     try {
-      const [aiResult, loc] = await Promise.all([
-        analyzeCivicIssue({ photoDataUri: await fileToDataUri(file) }),
-        locationPromise,
-      ]);
-
+      const aiResult = await analyzeCivicIssue({ photoDataUri: await fileToDataUri(file) });
       form.setValue('description', aiResult.issueDescription);
-      form.setValue('latitude', loc.lat);
-      form.setValue('longitude', loc.lng);
-      setLocation(loc);
     } catch (e: any) {
-      setError(e.message || 'An unexpected error occurred.');
-      toast({ variant: 'destructive', title: 'Error', description: e.message || 'An unexpected error occurred.' });
-      resetState();
+      const msg = e.message || 'An unexpected error occurred during analysis.';
+      setError(msg);
+      toast({ variant: 'destructive', title: 'Analysis Error', description: msg });
     } finally {
       setIsProcessing(false);
     }
