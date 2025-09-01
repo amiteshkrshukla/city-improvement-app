@@ -36,9 +36,11 @@ const fileToDataUri = (file: File): Promise<string> => {
 
 export default function IssueReporter() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [isAiProcessing, setIsAiProcessing] = useState(false);
+  const [isLocationLoading, setIsLocationLoading] = useState(false);
   const [location, setLocation] = useState<{ lat: number; lng: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
@@ -56,8 +58,10 @@ export default function IssueReporter() {
     form.reset();
     setPreviewUrl(null);
     setLocation(null);
-    setError(null);
-    setIsProcessing(false);
+    setLocationError(null);
+    setAiError(null);
+    setIsAiProcessing(false);
+    setIsLocationLoading(false);
     if(fileInputRef.current) {
         fileInputRef.current.value = '';
     }
@@ -68,16 +72,36 @@ export default function IssueReporter() {
     if (!file) return;
 
     resetState();
-    setIsProcessing(true);
-    setError(null);
+    
+    // Set preview and form value
     setPreviewUrl(URL.createObjectURL(file));
     form.setValue('image', file);
 
-    // Get location first, but don't block
+    // --- Start AI processing ---
+    setIsAiProcessing(true);
+    setAiError(null);
+    (async () => {
+      try {
+        const aiResult = await analyzeCivicIssue({ photoDataUri: await fileToDataUri(file) });
+        form.setValue('description', aiResult.issueDescription, { shouldValidate: true });
+      } catch (e: any) {
+        const msg = e.message || 'An unexpected error occurred during analysis.';
+        setAiError(msg);
+        toast({ variant: 'destructive', title: 'Analysis Error', description: msg });
+      } finally {
+        setIsAiProcessing(false);
+      }
+    })();
+
+
+    // --- Start location fetching ---
+    setIsLocationLoading(true);
+    setLocationError(null);
     if (!navigator.geolocation) {
-        const msg = 'Geolocation is not supported. Please enter location manually.';
-        setError(msg);
+        const msg = 'Geolocation is not supported.';
+        setLocationError(msg);
         toast({ variant: 'destructive', title: 'Location Error', description: msg });
+        setIsLocationLoading(false);
     } else {
         navigator.geolocation.getCurrentPosition(
             (position) => {
@@ -85,29 +109,27 @@ export default function IssueReporter() {
                 setLocation(loc);
                 form.setValue('latitude', loc.lat);
                 form.setValue('longitude', loc.lng);
+                setIsLocationLoading(false);
             },
             () => {
                 const msg = 'Could not get location. Please enable location services.';
-                setError(msg);
+                setLocationError(msg);
                 toast({ variant: 'destructive', title: 'Location Error', description: msg });
-            }
+                setIsLocationLoading(false);
+            },
+            { timeout: 10000 } // Add a timeout for safety
         );
     }
-    
-    // Then, run AI analysis.
-    try {
-      const aiResult = await analyzeCivicIssue({ photoDataUri: await fileToDataUri(file) });
-      form.setValue('description', aiResult.issueDescription);
-    } catch (e: any) {
-      const msg = e.message || 'An unexpected error occurred during analysis.';
-      setError(msg);
-      toast({ variant: 'destructive', title: 'Analysis Error', description: msg });
-    } finally {
-      setIsProcessing(false);
-    }
   };
+  
+  const isProcessing = isAiProcessing || isLocationLoading;
 
   const onSubmit = (values: FormValues) => {
+    if (!location) {
+      toast({ variant: 'destructive', title: 'Location Missing', description: 'Please wait for location to be captured or enable it if disabled.' });
+      return;
+    }
+      
     startTransition(async () => {
       const formData = new FormData();
       formData.append('image', values.image);
@@ -150,7 +172,9 @@ export default function IssueReporter() {
               {isProcessing && (
                 <div className="absolute inset-0 bg-background/80 flex flex-col items-center justify-center z-10">
                   <LoaderCircle className="animate-spin h-10 w-10 text-primary mb-2" />
-                  <p className="text-muted-foreground">Analyzing image & fetching location...</p>
+                  <p className="text-muted-foreground">
+                    {isAiProcessing && isLocationLoading ? 'Analyzing & getting location...' : isAiProcessing ? 'Analyzing image...' : 'Getting location...'}
+                  </p>
                 </div>
               )}
               {previewUrl ? (
@@ -171,15 +195,22 @@ export default function IssueReporter() {
               )}
             </div>
 
-            {error && !isProcessing && (
+            {aiError && (
                 <div className="text-destructive text-sm flex items-center gap-2">
                     <AlertCircle className="h-4 w-4" />
-                    <span>{error}</span>
+                    <span>AI Error: {aiError}</span>
+                </div>
+            )}
+
+            {locationError && !isLocationLoading && (
+                <div className="text-destructive text-sm flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4" />
+                    <span>Location Error: {locationError}</span>
                 </div>
             )}
 
             {location && (
-                <div className="text-green-600 text-sm flex items-center gap-2 p-2 bg-green-50 rounded-md">
+                <div className="text-green-600 text-sm flex items-center gap-2 p-2 bg-green-50 rounded-md dark:bg-green-900/20 dark:text-green-400">
                     <CheckCircle2 className="h-4 w-4" />
                     <span>Location captured: {location.lat.toFixed(4)}, {location.lng.toFixed(4)}</span>
                 </div>
@@ -193,10 +224,10 @@ export default function IssueReporter() {
                   <FormLabel>Problem Description</FormLabel>
                   <FormControl>
                     <Textarea
-                      placeholder="AI-generated description will appear here..."
+                      placeholder={isAiProcessing ? "AI is generating description..." : "AI-generated description will appear here..."}
                       rows={4}
                       {...field}
-                      disabled={!previewUrl || isPending || isProcessing}
+                      disabled={!previewUrl || isPending || isAiProcessing}
                     />
                   </FormControl>
                   <FormMessage />
